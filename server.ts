@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import type {
   AttachmentMeta,
   ChartAccount,
@@ -86,7 +85,7 @@ function getConfiguredInitialAdminPassword(): string {
   return (process.env.ADMIN_INITIAL_PASSWORD || '').trim();
 }
 
-async function startServer() {
+export function createErpApp() {
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '4mb' }));
@@ -103,13 +102,19 @@ async function startServer() {
 
   // Auth Bootstrap Status
   app.get('/api/auth/bootstrap-status', async (_req, res) => {
-    const db = await getDatabaseSnapshot();
-    const envPasscodeConfigured = Boolean(getConfiguredInitialAdminPassword());
-    res.json({
-      needsInitialSetup: db.users.length === 0 && !envPasscodeConfigured,
-      envPasscodeConfigured,
-      hasUsers: db.users.length > 0,
-    });
+    try {
+      const db = await getDatabaseSnapshot();
+      const envPasscodeConfigured = Boolean(getConfiguredInitialAdminPassword());
+      res.json({
+        needsInitialSetup: db.users.length === 0 && !envPasscodeConfigured,
+        envPasscodeConfigured,
+        hasUsers: db.users.length > 0,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to connect to ERP database.',
+      });
+    }
   });
 
   // One-time Initial Super Administrator Setup (locked once claimed or if env passcode exists)
@@ -1611,8 +1616,15 @@ async function startServer() {
     res.json(status);
   });
 
-  // Vite / Production static serving
+  return app;
+}
+
+async function startServer() {
+  const app = createErpApp();
+
+  // Vite / Production static serving (standalone Node server only; Vercel serves dist/ via CDN)
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -1633,7 +1645,9 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+if (!process.env.VERCEL && !process.env.AWS_LAMBDA_FUNCTION_NAME) {
+  startServer().catch((err) => {
+    console.error('Fatal server startup error:', err);
+    process.exit(1);
+  });
+}

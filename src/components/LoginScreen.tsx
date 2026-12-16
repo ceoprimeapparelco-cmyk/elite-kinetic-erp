@@ -6,12 +6,16 @@ import { apiRequest, setAuthToken } from '../utils/api';
 interface LoginScreenProps {
   needsInitialSetup: boolean;
   envPasscodeConfigured: boolean;
+  bootstrapError?: string;
+  onRetryBootstrap?: () => void;
   onAuthenticated: (user: SafeUser) => void;
 }
 
 export function LoginScreen({
   needsInitialSetup,
   envPasscodeConfigured,
+  bootstrapError,
+  onRetryBootstrap,
   onAuthenticated,
 }: LoginScreenProps) {
   const [mode, setMode] = useState<'setup' | 'login'>(needsInitialSetup ? 'setup' : 'login');
@@ -90,6 +94,20 @@ export function LoginScreen({
         </div>
 
         <form onSubmit={handleSubmit} className="px-8 py-6 space-y-4">
+          {bootstrapError && (
+            <div className="p-3 text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-md space-y-2">
+              <p>{bootstrapError}</p>
+              {onRetryBootstrap && (
+                <button
+                  type="button"
+                  onClick={onRetryBootstrap}
+                  className="font-semibold underline text-amber-950 cursor-pointer"
+                >
+                  Retry Connection
+                </button>
+              )}
+            </div>
+          )}
           {error && (
             <div className="p-3 text-xs text-rose-800 bg-rose-50 border border-rose-200 rounded-md">
               {error}

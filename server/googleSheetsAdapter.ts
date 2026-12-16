@@ -61,7 +61,10 @@ export interface GoogleSheetsStatus {
 }
 
 export function getConfiguredSpreadsheetId(): string {
-  return (process.env.GOOGLE_SHEETS_ID || process.env.GOOGLE_SPREADSHEET_ID || '').trim();
+  const raw = (process.env.GOOGLE_SHEETS_ID || process.env.GOOGLE_SPREADSHEET_ID || '').trim();
+  if (!raw) return '';
+  const urlMatch = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  return urlMatch ? urlMatch[1] : raw;
 }
 
 function getSpreadsheetId(): string {
@@ -73,7 +76,7 @@ function normalizePrivateKey(raw: string): string {
   if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
     key = key.slice(1, -1);
   }
-  return key.replace(/\\n/g, '\n');
+  return key.replace(/\\\\n/g, '\n').replace(/\\n/g, '\n').replace(/\r\n/g, '\n');
 }
 
 function getServiceAccountCredentials(): {

@@ -8,7 +8,6 @@ import {
   Calculator,
   LayoutDashboard,
   Layers,
-  LogOut,
   Menu,
   Settings,
   X,
@@ -20,14 +19,13 @@ import type {
   SafeUser,
   SiteOrder,
 } from './types/erp';
-import { apiRequest, can, setAuthToken } from './utils/api';
+import { apiRequest, can } from './utils/api';
 import { AdminModule } from './components/AdminModule';
 import { ChartOfAccountsModule } from './components/ChartOfAccountsModule';
 import { DashboardView } from './components/DashboardView';
 import { ExpenseModule } from './components/ExpenseModule';
 import { IncomeModule, type PrefillTransactionPayload } from './components/IncomeModule';
 import { JournalModule } from './components/JournalModule';
-import { LoginScreen } from './components/LoginScreen';
 import { ReportsModule } from './components/ReportsModule';
 import { SiteOrdersModule } from './components/SiteOrdersModule';
 import { VatCalculatorView } from './components/VatCalculatorView';
@@ -50,11 +48,20 @@ interface BootstrapData {
   siteOrders: Pick<SiteOrder, 'siteOrderNumber' | 'clientName' | 'projectName' | 'status'>[];
 }
 
+const FALLBACK_USER: SafeUser = {
+  id: 'USR-WORKSPACE',
+  email: 'finance@elitekinetic.sa',
+  fullName: 'Elite Kinetic Finance',
+  role: 'Super Administrator',
+  isActive: true,
+  createdAt: '',
+  updatedAt: '',
+};
+
 export default function App() {
   const [bootLoading, setBootLoading] = useState(true);
-  const [needsInitialSetup, setNeedsInitialSetup] = useState(false);
-  const [envPasscodeConfigured, setEnvPasscodeConfigured] = useState(false);
-  const [user, setUser] = useState<SafeUser | null>(null);
+  const [workspaceError, setWorkspaceError] = useState('');
+  const [user, setUser] = useState<SafeUser>(FALLBACK_USER);
 
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -68,65 +75,41 @@ export default function App() {
   const [incomePrefill, setIncomePrefill] = useState<PrefillTransactionPayload | null>(null);
   const [expensePrefill, setExpensePrefill] = useState<PrefillTransactionPayload | null>(null);
 
-  const checkBootstrap = async () => {
-    setBootLoading(true);
+  const loadReferenceData = async () => {
     try {
-      const status = await apiRequest<{
-        needsInitialSetup: boolean;
-        envPasscodeConfigured: boolean;
-      }>('/api/auth/bootstrap-status');
-      setNeedsInitialSetup(status.needsInitialSetup);
-      setEnvPasscodeConfigured(status.envPasscodeConfigured);
+      const data = await apiRequest<BootstrapData>('/api/bootstrap-data');
+      setRefData(data);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Unable to load ERP reference data.');
+    }
+  };
+
+  const initWorkspace = async () => {
+    setBootLoading(true);
+    setWorkspaceError('');
+    try {
+      const [meRes, bootRes] = await Promise.all([
+        apiRequest<{ user: SafeUser }>('/api/auth/me'),
+        apiRequest<BootstrapData>('/api/bootstrap-data'),
+      ]);
+      if (meRes.user) setUser(meRes.user);
+      setRefData(bootRes);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : 'Unable to connect to ERP backend.');
     } finally {
       setBootLoading(false);
     }
   };
 
-  const loadReferenceData = async () => {
-    try {
-      const data = await apiRequest<BootstrapData>('/api/bootstrap-data');
-      setRefData(data);
-    } catch {
-      // handled when authenticated
-    }
-  };
-
   useEffect(() => {
-    void checkBootstrap();
+    void initWorkspace();
   }, []);
-
-  useEffect(() => {
-    if (user) {
-      void loadReferenceData();
-    }
-  }, [user]);
-
-  const handleLogout = () => {
-    setAuthToken(null);
-    setUser(null);
-    setRefData(null);
-    setActiveNav('dashboard');
-    void checkBootstrap();
-  };
 
   if (bootLoading) {
     return (
       <div className="min-h-screen bg-[#0B1F3A] flex items-center justify-center text-white text-sm">
         Initializing Compenia ERP...
       </div>
-    );
-  }
-
-  if (!user) {
-    return (
-      <LoginScreen
-        needsInitialSetup={needsInitialSetup}
-        envPasscodeConfigured={envPasscodeConfigured}
-        onAuthenticated={(u) => {
-          setUser(u);
-          setNeedsInitialSetup(false);
-        }}
-      />
     );
   }
 
@@ -292,19 +275,23 @@ export default function App() {
               <span className="text-slate-400 mx-1.5">·</span>
               <span className="text-slate-600">{user.role}</span>
             </div>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 hover:text-[#0B1F3A] bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
           </div>
         </header>
 
         {/* Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">
+          {workspaceError && (
+            <div className="mb-4 p-3 bg-amber-50 border border-amber-200 text-amber-900 text-xs rounded-md flex items-center justify-between gap-3">
+              <span>{workspaceError}</span>
+              <button
+                type="button"
+                onClick={initWorkspace}
+                className="font-semibold underline cursor-pointer whitespace-nowrap"
+              >
+                Retry Connection
+              </button>
+            </div>
+          )}
           {activeNav === 'dashboard' && (
             <DashboardView
               userRole={user.role}

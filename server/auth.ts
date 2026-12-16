@@ -6,7 +6,18 @@ const RUNTIME_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getSessionSecret(): string {
   const configured = process.env.SESSION_SECRET?.trim();
-  return configured && configured.length >= 16 ? configured : RUNTIME_FALLBACK_SECRET;
+  if (configured && configured.length >= 16) return configured;
+  const derivedSource = [
+    process.env.GOOGLE_PRIVATE_KEY,
+    process.env.GOOGLE_CLIENT_EMAIL,
+    process.env.ADMIN_INITIAL_PASSWORD,
+  ]
+    .filter(Boolean)
+    .join('|');
+  if (derivedSource) {
+    return crypto.createHash('sha256').update(derivedSource).digest('hex');
+  }
+  return RUNTIME_FALLBACK_SECRET;
 }
 
 export function hashPassword(password: string, existingSalt?: string): { hash: string; salt: string } {
@@ -158,23 +169,49 @@ export interface AuthenticatedRequest extends Request {
 export function createAuthMiddleware(getUsers: () => Promise<UserRecord[]>) {
   return async (req: AuthenticatedRequest, res: Response, next: NextFunction): Promise<void> => {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      const payload = verifySessionToken(token);
+      if (!payload) {
+        res.status(401).json({ error: 'Invalid or expired session token.' });
+        return;
+      }
+      const users = await getUsers();
+      const user = users.find((u) => u.id === payload.userId);
+      if (!user || !user.isActive) {
+        res.status(401).json({ error: 'User account is inactive or no longer exists.' });
+        return;
+      }
+      req.authUser = sanitizeUser(user);
+      next();
+      return;
+    }
+
+    if (process.env.REQUIRE_AUTH === 'true') {
       res.status(401).json({ error: 'Authentication required.' });
       return;
     }
-    const token = authHeader.slice(7).trim();
-    const payload = verifySessionToken(token);
-    if (!payload) {
-      res.status(401).json({ error: 'Invalid or expired session token.' });
-      return;
-    }
+
+    // Direct workspace access (no username/password required for now)
     const users = await getUsers();
-    const user = users.find((u) => u.id === payload.userId);
-    if (!user || !user.isActive) {
-      res.status(401).json({ error: 'User account is inactive or no longer exists.' });
-      return;
+    const activeAdmin =
+      users.find((u) => u.isActive && u.role === 'Super Administrator') ||
+      users.find((u) => u.isActive);
+
+    if (activeAdmin) {
+      req.authUser = sanitizeUser(activeAdmin);
+    } else {
+      const now = new Date().toISOString();
+      req.authUser = {
+        id: 'USR-WORKSPACE',
+        email: 'finance@elitekinetic.sa',
+        fullName: 'Elite Kinetic Finance',
+        role: 'Super Administrator',
+        isActive: true,
+        createdAt: now,
+        updatedAt: now,
+      };
     }
-    req.authUser = sanitizeUser(user);
     next();
   };
 }

@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type { AuditLog, ErpDatabase, UserRole } from '../src/types/erp.ts';
 import { createEmptyDatabase } from './defaults.ts';
@@ -11,12 +12,16 @@ import {
   type GoogleSheetsStatus,
 } from './googleSheetsAdapter.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), '.data');
+const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+const DATA_DIR = IS_SERVERLESS
+  ? path.join(os.tmpdir(), 'compenia_erp_data')
+  : path.resolve(process.cwd(), '.data');
 const DB_FILE = path.join(DATA_DIR, 'compenia_erp_db.json');
 
 // Process-wide async mutex queue so simultaneous requests never collide on sequence counters or writes
 let mutexChain: Promise<void> = Promise.resolve();
 let cachedDb: ErpDatabase | null = null;
+let cachedAt = 0;
 let lastSheetsError: string | null = null;
 
 function ensureDataDir(): void {
@@ -57,10 +62,10 @@ function writeLocalDbAtomic(db: ErpDatabase): void {
 }
 
 async function loadInitialDatabase(): Promise<ErpDatabase> {
-  if (cachedDb) return cachedDb;
-
   const spreadsheetId = getConfiguredSpreadsheetId();
-  if (spreadsheetId) {
+
+  // In serverless environments with Google Sheets, always fetch fresh state across instances
+  if (spreadsheetId && (!cachedDb || IS_SERVERLESS || Date.now() - cachedAt > 5000)) {
     try {
       const sheetsDb = await readDatabaseFromGoogleSheets();
       if (sheetsDb) {
@@ -72,17 +77,27 @@ async function loadInitialDatabase(): Promise<ErpDatabase> {
             sheetsDb.chartOfAccounts.length > 0 ? sheetsDb.chartOfAccounts : defaults.chartOfAccounts,
           categories: sheetsDb.categories.length > 0 ? sheetsDb.categories : defaults.categories,
         };
-        writeLocalDbAtomic(hydrated);
+        try {
+          writeLocalDbAtomic(hydrated);
+        } catch {
+          // Local disk cache is optional when Google Sheets is the primary store
+        }
         cachedDb = hydrated;
+        cachedAt = Date.now();
         lastSheetsError = null;
         return cachedDb;
       }
     } catch (err) {
       lastSheetsError = err instanceof Error ? err.message : 'Google Sheets read error';
+      if (IS_SERVERLESS) {
+        throw new Error(`Google Sheets connection error: ${lastSheetsError}`);
+      }
     }
   }
 
+  if (cachedDb) return cachedDb;
   cachedDb = readLocalDb();
+  cachedAt = Date.now();
   return cachedDb;
 }
 
@@ -113,15 +128,24 @@ export async function withDbLock<T>(
     ) {
       const typed = out as { result: T; mutate: boolean };
       if (typed.mutate) {
-        writeLocalDbAtomic(db);
-        if (getConfiguredSpreadsheetId()) {
+        const spreadsheetId = getConfiguredSpreadsheetId();
+        if (spreadsheetId) {
           try {
             await writeDatabaseToGoogleSheets(db);
             lastSheetsError = null;
           } catch (err) {
             lastSheetsError = err instanceof Error ? err.message : 'Google Sheets sync error';
+            cachedDb = null;
+            throw new Error(`Failed to persist changes to Google Sheets: ${lastSheetsError}`);
           }
         }
+        try {
+          writeLocalDbAtomic(db);
+        } catch {
+          if (!spreadsheetId) throw new Error('Unable to write local database file.');
+        }
+        cachedDb = db;
+        cachedAt = Date.now();
       }
       return typed.result;
     }
