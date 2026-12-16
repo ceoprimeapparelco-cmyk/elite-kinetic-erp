@@ -1,0 +1,6 @@
+{
+  "name": "Compenia ERP – Elite Kinetic Edition",
+  "description": "Production-oriented Accounts & Finance, Site Order Management, and KSA VAT ERP system for Elite Kinetic Company.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
