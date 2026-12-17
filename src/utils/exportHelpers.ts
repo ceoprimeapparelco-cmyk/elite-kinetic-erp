@@ -1,7 +1,3 @@
-import ExcelJS from 'exceljs';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
-
 export async function exportTableToExcel(params: {
   fileName: string;
   sheetName: string;
@@ -10,6 +6,7 @@ export async function exportTableToExcel(params: {
   headers: string[];
   rows: (string | number)[][];
 }): Promise<void> {
+  const { default: ExcelJS } = await import('exceljs');
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Compenia ERP – Elite Kinetic Edition';
   wb.created = new Date();
@@ -71,14 +68,19 @@ export async function exportTableToExcel(params: {
   URL.revokeObjectURL(url);
 }
 
-export function exportTableToPdf(params: {
+export async function exportTableToPdf(params: {
   fileName: string;
   title: string;
   subtitle?: string;
   headers: string[];
   rows: (string | number)[][];
   orientation?: 'portrait' | 'landscape';
-}): void {
+}): Promise<void> {
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+
   const doc = new jsPDF({
     orientation: params.orientation || 'landscape',
     unit: 'pt',

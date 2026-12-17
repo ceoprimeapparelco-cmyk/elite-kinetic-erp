@@ -95,8 +95,17 @@ function getServiceAccountCredentials(): {
   };
 }
 
+let cachedClientKey = '';
+let cachedSheetsInstance: ReturnType<typeof google.sheets> | null = null;
+let schemaVerifiedSpreadsheetId: string | null = null;
+let schemaInflight: Promise<void> | null = null;
+
 async function getSheetsClient() {
   const credentials = getServiceAccountCredentials();
+  const key = credentials ? `${credentials.client_email}|${credentials.project_id || ''}` : 'ADC';
+  if (cachedSheetsInstance && cachedClientKey === key) {
+    return cachedSheetsInstance;
+  }
   const auth = credentials
     ? new google.auth.GoogleAuth({
         credentials,
@@ -105,7 +114,9 @@ async function getSheetsClient() {
     : new google.auth.GoogleAuth({
         scopes: ['https://www.googleapis.com/auth/spreadsheets'],
       });
-  return google.sheets({ version: 'v4', auth });
+  cachedSheetsInstance = google.sheets({ version: 'v4', auth });
+  cachedClientKey = key;
+  return cachedSheetsInstance;
 }
 
 function safeJsonParse<T>(raw: string | undefined, fallback: T): T {
@@ -162,44 +173,71 @@ export async function testGoogleSheetsConnection(): Promise<GoogleSheetsStatus> 
   }
 }
 
-export async function ensureSpreadsheetSchema(): Promise<void> {
+export async function ensureSpreadsheetSchema(force = false): Promise<void> {
   const spreadsheetId = getSpreadsheetId();
   if (!spreadsheetId) return;
+  if (!force && schemaVerifiedSpreadsheetId === spreadsheetId) return;
+  if (schemaInflight) return schemaInflight;
 
-  const sheets = await getSheetsClient();
-  const meta = await sheets.spreadsheets.get({ spreadsheetId });
-  const existingTitles = new Set(
-    (meta.data.sheets || []).map((s) => s.properties?.title).filter((t): t is string => Boolean(t))
-  );
+  schemaInflight = (async () => {
+    const sheets = await getSheetsClient();
+    const meta = await sheets.spreadsheets.get({
+      spreadsheetId,
+      fields: 'sheets.properties.title',
+    });
+    const existingTitles = new Set(
+      (meta.data.sheets || []).map((s) => s.properties?.title).filter((t): t is string => Boolean(t))
+    );
 
-  const requests: Array<{ addSheet: { properties: { title: string } } }> = [];
-  for (const title of Object.keys(SHEET_TABS)) {
-    if (!existingTitles.has(title)) {
-      requests.push({ addSheet: { properties: { title } } });
+    const requests: Array<{ addSheet: { properties: { title: string } } }> = [];
+    for (const title of Object.keys(SHEET_TABS)) {
+      if (!existingTitles.has(title)) {
+        requests.push({ addSheet: { properties: { title } } });
+      }
     }
-  }
 
-  if (requests.length > 0) {
-    await sheets.spreadsheets.batchUpdate({
-      spreadsheetId,
-      requestBody: { requests },
-    });
-  }
-
-  for (const [title, headers] of Object.entries(SHEET_TABS)) {
-    const res = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: `${title}!A1:Z1`,
-    });
-    const firstRow = res.data.values?.[0] || [];
-    if (firstRow.length === 0) {
-      await sheets.spreadsheets.values.update({
+    if (requests.length > 0) {
+      await sheets.spreadsheets.batchUpdate({
         spreadsheetId,
-        range: `${title}!A1`,
-        valueInputOption: 'RAW',
-        requestBody: { values: [[...headers]] },
+        requestBody: { requests },
       });
     }
+
+    const tabEntries = Object.entries(SHEET_TABS);
+    const headerBatch = await sheets.spreadsheets.values.batchGet({
+      spreadsheetId,
+      ranges: tabEntries.map(([title]) => `${title}!A1:Z1`),
+    });
+    const valueRanges = headerBatch.data.valueRanges || [];
+
+    const missingHeaders: Array<{ range: string; values: string[][] }> = [];
+    tabEntries.forEach(([title, headers], idx) => {
+      const firstRow = valueRanges[idx]?.values?.[0] || [];
+      if (firstRow.length === 0) {
+        missingHeaders.push({
+          range: `${title}!A1`,
+          values: [[...headers]],
+        });
+      }
+    });
+
+    if (missingHeaders.length > 0) {
+      await sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId,
+        requestBody: {
+          valueInputOption: 'RAW',
+          data: missingHeaders,
+        },
+      });
+    }
+
+    schemaVerifiedSpreadsheetId = spreadsheetId;
+  })();
+
+  try {
+    await schemaInflight;
+  } finally {
+    schemaInflight = null;
   }
 }
 
@@ -207,10 +245,20 @@ export async function readDatabaseFromGoogleSheets(): Promise<ErpDatabase | null
   const spreadsheetId = getSpreadsheetId();
   if (!spreadsheetId) return null;
 
-  await ensureSpreadsheetSchema();
+  if (schemaVerifiedSpreadsheetId !== spreadsheetId) {
+    await ensureSpreadsheetSchema();
+  }
   const sheets = await getSheetsClient();
   const ranges = Object.keys(SHEET_TABS).map((tab) => `${tab}!A2:Z`);
-  const batch = await sheets.spreadsheets.values.batchGet({ spreadsheetId, ranges });
+  let batch;
+  try {
+    batch = await sheets.spreadsheets.values.batchGet({ spreadsheetId, ranges });
+  } catch (err) {
+    // If a tab was externally deleted/renamed, re-verify schema once and retry
+    schemaVerifiedSpreadsheetId = null;
+    await ensureSpreadsheetSchema(true);
+    batch = await sheets.spreadsheets.values.batchGet({ spreadsheetId, ranges });
+  }
   const valueRanges = batch.data.valueRanges || [];
 
   const rowsByTab = new Map<string, string[][]>();
@@ -442,7 +490,9 @@ export async function writeDatabaseToGoogleSheets(db: ErpDatabase): Promise<void
   const spreadsheetId = getSpreadsheetId();
   if (!spreadsheetId) return;
 
-  await ensureSpreadsheetSchema();
+  if (schemaVerifiedSpreadsheetId !== spreadsheetId) {
+    await ensureSpreadsheetSchema();
+  }
   const sheets = await getSheetsClient();
 
   const allLines: JournalLine[] = db.journals.flatMap((j) => j.lines);

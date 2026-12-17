@@ -262,29 +262,61 @@ export function createErpApp() {
     res.json({ user: req.authUser });
   });
 
+  // Combined initial workspace payload (single roundtrip on app boot)
+  app.get('/api/workspace-init', authenticate, async (req: AuthenticatedRequest, res) => {
+    try {
+      const db = await getDatabaseSnapshot();
+      res.json({
+        user: req.authUser,
+        bootstrap: {
+          chartOfAccounts: db.chartOfAccounts,
+          categories: db.categories,
+          settings: db.settings,
+          siteOrders: db.siteOrders.map((s) => ({
+            siteOrderNumber: s.siteOrderNumber,
+            clientName: s.clientName,
+            projectName: s.projectName,
+            status: s.status,
+          })),
+        },
+        dashboard: computeDashboardSummary(db, {}),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load ERP workspace.' });
+    }
+  });
+
   // Bootstrap reference data (COA, Categories, Settings, Site Order refs)
   app.get('/api/bootstrap-data', authenticate, async (_req, res) => {
-    const db = await getDatabaseSnapshot();
-    res.json({
-      chartOfAccounts: db.chartOfAccounts,
-      categories: db.categories,
-      settings: db.settings,
-      siteOrders: db.siteOrders.map((s) => ({
-        siteOrderNumber: s.siteOrderNumber,
-        clientName: s.clientName,
-        projectName: s.projectName,
-        status: s.status,
-      })),
-    });
+    try {
+      const db = await getDatabaseSnapshot();
+      res.json({
+        chartOfAccounts: db.chartOfAccounts,
+        categories: db.categories,
+        settings: db.settings,
+        siteOrders: db.siteOrders.map((s) => ({
+          siteOrderNumber: s.siteOrderNumber,
+          clientName: s.clientName,
+          projectName: s.projectName,
+          status: s.status,
+        })),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load bootstrap data.' });
+    }
   });
 
   // Dashboard
   app.get('/api/dashboard', authenticate, requirePermission('view_all'), async (req, res) => {
-    const db = await getDatabaseSnapshot();
-    const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
-    const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
-    const year = typeof req.query.year === 'string' ? req.query.year : undefined;
-    res.json(computeDashboardSummary(db, { startDate, endDate, year }));
+    try {
+      const db = await getDatabaseSnapshot();
+      const startDate = typeof req.query.startDate === 'string' ? req.query.startDate : undefined;
+      const endDate = typeof req.query.endDate === 'string' ? req.query.endDate : undefined;
+      const year = typeof req.query.year === 'string' ? req.query.year : undefined;
+      res.json(computeDashboardSummary(db, { startDate, endDate, year }));
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to compute dashboard.' });
+    }
   });
 
   // ==================== INCOME MANAGEMENT ====================

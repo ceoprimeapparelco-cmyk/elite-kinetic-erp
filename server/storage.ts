@@ -18,11 +18,15 @@ const DATA_DIR = IS_SERVERLESS
   : path.resolve(process.cwd(), '.data');
 const DB_FILE = path.join(DATA_DIR, 'compenia_erp_db.json');
 
+const READ_CACHE_TTL_MS = 15_000;
+const WRITE_REFRESH_TTL_MS = 2_000;
+
 // Process-wide async mutex queue so simultaneous requests never collide on sequence counters or writes
 let mutexChain: Promise<void> = Promise.resolve();
 let cachedDb: ErpDatabase | null = null;
 let cachedAt = 0;
 let lastSheetsError: string | null = null;
+let inflightLoad: Promise<ErpDatabase> | null = null;
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -61,48 +65,64 @@ function writeLocalDbAtomic(db: ErpDatabase): void {
   fs.renameSync(tmpFile, DB_FILE);
 }
 
-async function loadInitialDatabase(): Promise<ErpDatabase> {
+async function loadInitialDatabase(maxAgeMs = READ_CACHE_TTL_MS): Promise<ErpDatabase> {
   const spreadsheetId = getConfiguredSpreadsheetId();
-
-  // In serverless environments with Google Sheets, always fetch fresh state across instances
-  if (spreadsheetId && (!cachedDb || IS_SERVERLESS || Date.now() - cachedAt > 5000)) {
-    try {
-      const sheetsDb = await readDatabaseFromGoogleSheets();
-      if (sheetsDb) {
-        const defaults = createEmptyDatabase();
-        const hydrated: ErpDatabase = {
-          ...defaults,
-          ...sheetsDb,
-          chartOfAccounts:
-            sheetsDb.chartOfAccounts.length > 0 ? sheetsDb.chartOfAccounts : defaults.chartOfAccounts,
-          categories: sheetsDb.categories.length > 0 ? sheetsDb.categories : defaults.categories,
-        };
-        try {
-          writeLocalDbAtomic(hydrated);
-        } catch {
-          // Local disk cache is optional when Google Sheets is the primary store
-        }
-        cachedDb = hydrated;
-        cachedAt = Date.now();
-        lastSheetsError = null;
-        return cachedDb;
-      }
-    } catch (err) {
-      lastSheetsError = err instanceof Error ? err.message : 'Google Sheets read error';
-      if (IS_SERVERLESS) {
-        throw new Error(`Google Sheets connection error: ${lastSheetsError}`);
-      }
-    }
+  if (cachedDb && (!spreadsheetId || Date.now() - cachedAt < maxAgeMs)) {
+    return cachedDb;
   }
 
-  if (cachedDb) return cachedDb;
-  cachedDb = readLocalDb();
-  cachedAt = Date.now();
-  return cachedDb;
+  if (inflightLoad) {
+    return inflightLoad;
+  }
+
+  inflightLoad = (async () => {
+    if (spreadsheetId) {
+      try {
+        const sheetsDb = await readDatabaseFromGoogleSheets();
+        if (sheetsDb) {
+          const defaults = createEmptyDatabase();
+          const hydrated: ErpDatabase = {
+            ...defaults,
+            ...sheetsDb,
+            chartOfAccounts:
+              sheetsDb.chartOfAccounts.length > 0 ? sheetsDb.chartOfAccounts : defaults.chartOfAccounts,
+            categories: sheetsDb.categories.length > 0 ? sheetsDb.categories : defaults.categories,
+          };
+          try {
+            writeLocalDbAtomic(hydrated);
+          } catch {
+            // Local disk cache is optional when Google Sheets is the primary store
+          }
+          cachedDb = hydrated;
+          cachedAt = Date.now();
+          lastSheetsError = null;
+          return cachedDb;
+        }
+      } catch (err) {
+        lastSheetsError = err instanceof Error ? err.message : 'Google Sheets read error';
+        if (IS_SERVERLESS) {
+          throw new Error(`Google Sheets connection error: ${lastSheetsError}`);
+        }
+      }
+    }
+
+    if (cachedDb) return cachedDb;
+    cachedDb = readLocalDb();
+    cachedAt = Date.now();
+    return cachedDb;
+  })();
+
+  try {
+    return await inflightLoad;
+  } finally {
+    inflightLoad = null;
+  }
 }
 
 export async function getDatabaseSnapshot(): Promise<ErpDatabase> {
-  return withDbLock(async (db) => structuredClone(db));
+  // Wait for any in-flight mutation queue to finish, then read cached or coalesced snapshot
+  await mutexChain;
+  return loadInitialDatabase(READ_CACHE_TTL_MS);
 }
 
 export async function withDbLock<T>(
@@ -117,7 +137,7 @@ export async function withDbLock<T>(
   await prev;
 
   try {
-    const db = await loadInitialDatabase();
+    const db = structuredClone(await loadInitialDatabase(WRITE_REFRESH_TTL_MS));
     const out = await fn(db);
 
     if (

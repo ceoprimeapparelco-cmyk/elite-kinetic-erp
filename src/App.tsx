@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -15,20 +15,39 @@ import {
 import type {
   CategoryItem,
   ChartAccount,
+  DashboardSummary,
   ErpSettings,
   SafeUser,
   SiteOrder,
 } from './types/erp';
 import { apiRequest, can } from './utils/api';
-import { AdminModule } from './components/AdminModule';
-import { ChartOfAccountsModule } from './components/ChartOfAccountsModule';
 import { DashboardView } from './components/DashboardView';
-import { ExpenseModule } from './components/ExpenseModule';
-import { IncomeModule, type PrefillTransactionPayload } from './components/IncomeModule';
-import { JournalModule } from './components/JournalModule';
-import { ReportsModule } from './components/ReportsModule';
-import { SiteOrdersModule } from './components/SiteOrdersModule';
-import { VatCalculatorView } from './components/VatCalculatorView';
+import type { PrefillTransactionPayload } from './components/IncomeModule';
+
+const IncomeModule = lazy(() =>
+  import('./components/IncomeModule').then((m) => ({ default: m.IncomeModule }))
+);
+const ExpenseModule = lazy(() =>
+  import('./components/ExpenseModule').then((m) => ({ default: m.ExpenseModule }))
+);
+const ChartOfAccountsModule = lazy(() =>
+  import('./components/ChartOfAccountsModule').then((m) => ({ default: m.ChartOfAccountsModule }))
+);
+const JournalModule = lazy(() =>
+  import('./components/JournalModule').then((m) => ({ default: m.JournalModule }))
+);
+const ReportsModule = lazy(() =>
+  import('./components/ReportsModule').then((m) => ({ default: m.ReportsModule }))
+);
+const SiteOrdersModule = lazy(() =>
+  import('./components/SiteOrdersModule').then((m) => ({ default: m.SiteOrdersModule }))
+);
+const VatCalculatorView = lazy(() =>
+  import('./components/VatCalculatorView').then((m) => ({ default: m.VatCalculatorView }))
+);
+const AdminModule = lazy(() =>
+  import('./components/AdminModule').then((m) => ({ default: m.AdminModule }))
+);
 
 type NavKey =
   | 'dashboard'
@@ -46,6 +65,12 @@ interface BootstrapData {
   categories: CategoryItem[];
   settings: ErpSettings;
   siteOrders: Pick<SiteOrder, 'siteOrderNumber' | 'clientName' | 'projectName' | 'status'>[];
+}
+
+interface WorkspaceInitResponse {
+  user: SafeUser;
+  bootstrap: BootstrapData;
+  dashboard: DashboardSummary;
 }
 
 const FALLBACK_USER: SafeUser = {
@@ -66,6 +91,7 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavKey>('dashboard');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [refData, setRefData] = useState<BootstrapData | null>(null);
+  const [initialDashboard, setInitialDashboard] = useState<DashboardSummary | null>(null);
 
   // Quick-action & VAT calculator handoff triggers
   const [incomeTrigger, setIncomeTrigger] = useState(0);
@@ -77,8 +103,10 @@ export default function App() {
 
   const loadReferenceData = async () => {
     try {
-      const data = await apiRequest<BootstrapData>('/api/bootstrap-data');
-      setRefData(data);
+      const data = await apiRequest<WorkspaceInitResponse>('/api/workspace-init');
+      if (data.user) setUser(data.user);
+      setRefData(data.bootstrap);
+      setInitialDashboard(data.dashboard);
     } catch (err) {
       setWorkspaceError(err instanceof Error ? err.message : 'Unable to load ERP reference data.');
     }
@@ -88,12 +116,10 @@ export default function App() {
     setBootLoading(true);
     setWorkspaceError('');
     try {
-      const [meRes, bootRes] = await Promise.all([
-        apiRequest<{ user: SafeUser }>('/api/auth/me'),
-        apiRequest<BootstrapData>('/api/bootstrap-data'),
-      ]);
-      if (meRes.user) setUser(meRes.user);
-      setRefData(bootRes);
+      const data = await apiRequest<WorkspaceInitResponse>('/api/workspace-init');
+      if (data.user) setUser(data.user);
+      setRefData(data.bootstrap);
+      setInitialDashboard(data.dashboard);
     } catch (err) {
       setWorkspaceError(err instanceof Error ? err.message : 'Unable to connect to ERP backend.');
     } finally {
@@ -104,14 +130,6 @@ export default function App() {
   useEffect(() => {
     void initWorkspace();
   }, []);
-
-  if (bootLoading) {
-    return (
-      <div className="min-h-screen bg-[#0B1F3A] flex items-center justify-center text-white text-sm">
-        Initializing Compenia ERP...
-      </div>
-    );
-  }
 
   const showAdminNav =
     can(user.role, 'manage_users') ||
@@ -173,6 +191,12 @@ export default function App() {
       setSiteOrderTrigger((c) => c + 1);
     }
   };
+
+  const moduleFallback = (
+    <div className="bg-white border border-slate-200 rounded-lg p-6 text-xs text-slate-500">
+      Loading module...
+    </div>
+  );
 
   return (
     <div className="min-h-screen flex bg-[#F4F6F9] text-slate-900">
@@ -292,102 +316,125 @@ export default function App() {
               </button>
             </div>
           )}
+
           {activeNav === 'dashboard' && (
             <DashboardView
               userRole={user.role}
+              initialData={initialDashboard}
+              workspaceBooting={bootLoading}
               onNavigate={(t) => setActiveNav(t as NavKey)}
               onQuickAction={handleQuickAction}
             />
           )}
 
-          {activeNav === 'income' && refData && (
-            <IncomeModule
-              userRole={user.role}
-              defaultVatRate={refData.settings.defaultVatRate}
-              accounts={refData.chartOfAccounts}
-              categories={refData.categories}
-              siteOrders={refData.siteOrders}
-              openCreateTrigger={incomeTrigger}
-              prefill={incomePrefill}
-              onClearPrefill={() => setIncomePrefill(null)}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+          <Suspense fallback={moduleFallback}>
+            {activeNav === 'income' &&
+              (refData ? (
+                <IncomeModule
+                  userRole={user.role}
+                  defaultVatRate={refData.settings.defaultVatRate}
+                  accounts={refData.chartOfAccounts}
+                  categories={refData.categories}
+                  siteOrders={refData.siteOrders}
+                  openCreateTrigger={incomeTrigger}
+                  prefill={incomePrefill}
+                  onClearPrefill={() => setIncomePrefill(null)}
+                  onDataChanged={loadReferenceData}
+                />
+              ) : (
+                moduleFallback
+              ))}
 
-          {activeNav === 'expenses' && refData && (
-            <ExpenseModule
-              userRole={user.role}
-              defaultVatRate={refData.settings.defaultVatRate}
-              accounts={refData.chartOfAccounts}
-              categories={refData.categories}
-              siteOrders={refData.siteOrders}
-              openCreateTrigger={expenseTrigger}
-              prefill={expensePrefill}
-              onClearPrefill={() => setExpensePrefill(null)}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+            {activeNav === 'expenses' &&
+              (refData ? (
+                <ExpenseModule
+                  userRole={user.role}
+                  defaultVatRate={refData.settings.defaultVatRate}
+                  accounts={refData.chartOfAccounts}
+                  categories={refData.categories}
+                  siteOrders={refData.siteOrders}
+                  openCreateTrigger={expenseTrigger}
+                  prefill={expensePrefill}
+                  onClearPrefill={() => setExpensePrefill(null)}
+                  onDataChanged={loadReferenceData}
+                />
+              ) : (
+                moduleFallback
+              ))}
 
-          {activeNav === 'coa' && (
-            <ChartOfAccountsModule
-              userRole={user.role}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+            {activeNav === 'coa' && (
+              <ChartOfAccountsModule
+                userRole={user.role}
+                onDataChanged={loadReferenceData}
+              />
+            )}
 
-          {activeNav === 'journals' && refData && (
-            <JournalModule
-              userRole={user.role}
-              accounts={refData.chartOfAccounts}
-              siteOrders={refData.siteOrders}
-              openCreateTrigger={journalTrigger}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+            {activeNav === 'journals' &&
+              (refData ? (
+                <JournalModule
+                  userRole={user.role}
+                  accounts={refData.chartOfAccounts}
+                  siteOrders={refData.siteOrders}
+                  openCreateTrigger={journalTrigger}
+                  onDataChanged={loadReferenceData}
+                />
+              ) : (
+                moduleFallback
+              ))}
 
-          {activeNav === 'reports' && refData && (
-            <ReportsModule
-              userRole={user.role}
-              accounts={refData.chartOfAccounts}
-              siteOrders={refData.siteOrders}
-            />
-          )}
+            {activeNav === 'reports' &&
+              (refData ? (
+                <ReportsModule
+                  userRole={user.role}
+                  accounts={refData.chartOfAccounts}
+                  siteOrders={refData.siteOrders}
+                />
+              ) : (
+                moduleFallback
+              ))}
 
-          {activeNav === 'site-orders' && refData && (
-            <SiteOrdersModule
-              userRole={user.role}
-              defaultVatRate={refData.settings.defaultVatRate}
-              openCreateTrigger={siteOrderTrigger}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+            {activeNav === 'site-orders' &&
+              (refData ? (
+                <SiteOrdersModule
+                  userRole={user.role}
+                  defaultVatRate={refData.settings.defaultVatRate}
+                  openCreateTrigger={siteOrderTrigger}
+                  onDataChanged={loadReferenceData}
+                />
+              ) : (
+                moduleFallback
+              ))}
 
-          {activeNav === 'vat-calculator' && (
-            <VatCalculatorView
-              userRole={user.role}
-              defaultVatRate={refData?.settings.defaultVatRate ?? 15}
-              onUseInIncome={(payload) => {
-                setIncomePrefill(payload);
-                setActiveNav('income');
-                setIncomeTrigger((c) => c + 1);
-              }}
-              onUseInExpense={(payload) => {
-                setExpensePrefill(payload);
-                setActiveNav('expenses');
-                setExpenseTrigger((c) => c + 1);
-              }}
-            />
-          )}
+            {activeNav === 'vat-calculator' && (
+              <VatCalculatorView
+                userRole={user.role}
+                defaultVatRate={refData?.settings.defaultVatRate ?? 15}
+                onUseInIncome={(payload) => {
+                  setIncomePrefill(payload);
+                  setActiveNav('income');
+                  setIncomeTrigger((c) => c + 1);
+                }}
+                onUseInExpense={(payload) => {
+                  setExpensePrefill(payload);
+                  setActiveNav('expenses');
+                  setExpenseTrigger((c) => c + 1);
+                }}
+              />
+            )}
 
-          {activeNav === 'admin' && refData && (
-            <AdminModule
-              currentUser={user}
-              accounts={refData.chartOfAccounts}
-              categories={refData.categories}
-              settings={refData.settings}
-              onDataChanged={loadReferenceData}
-            />
-          )}
+            {activeNav === 'admin' &&
+              (refData ? (
+                <AdminModule
+                  currentUser={user}
+                  accounts={refData.chartOfAccounts}
+                  categories={refData.categories}
+                  settings={refData.settings}
+                  onDataChanged={loadReferenceData}
+                />
+              ) : (
+                moduleFallback
+              ))}
+          </Suspense>
         </main>
       </div>
     </div>

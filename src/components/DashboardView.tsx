@@ -14,18 +14,34 @@ import { StatusText } from './SharedUi';
 
 interface DashboardViewProps {
   userRole: UserRole;
+  initialData?: DashboardSummary | null;
+  workspaceBooting?: boolean;
   onNavigate: (tab: string) => void;
   onQuickAction: (action: 'add-income' | 'add-expense' | 'create-journal' | 'create-site-order') => void;
 }
 
-export function DashboardView({ userRole, onNavigate, onQuickAction }: DashboardViewProps) {
-  const [data, setData] = useState<DashboardSummary | null>(null);
-  const [loading, setLoading] = useState(true);
+export function DashboardView({
+  userRole,
+  initialData = null,
+  workspaceBooting = false,
+  onNavigate,
+  onQuickAction,
+}: DashboardViewProps) {
+  const [data, setData] = useState<DashboardSummary | null>(initialData);
+  const [loading, setLoading] = useState(!initialData && workspaceBooting);
   const [error, setError] = useState('');
   const [year, setYear] = useState<string>('All');
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
+  const [hasInteractedWithFilters, setHasInteractedWithFilters] = useState(false);
+
+  useEffect(() => {
+    if (initialData && !hasInteractedWithFilters) {
+      setData(initialData);
+      setLoading(false);
+    }
+  }, [initialData, hasInteractedWithFilters]);
 
   const loadDashboard = async () => {
     setLoading(true);
@@ -45,8 +61,14 @@ export function DashboardView({ userRole, onNavigate, onQuickAction }: Dashboard
   };
 
   useEffect(() => {
+    if (!hasInteractedWithFilters && workspaceBooting) {
+      return;
+    }
+    if (!hasInteractedWithFilters && initialData) {
+      return;
+    }
     void loadDashboard();
-  }, [year, startDate, endDate]);
+  }, [year, startDate, endDate, workspaceBooting]);
 
   const kpis = data?.kpis;
   const series = data?.monthlySeries || [];
@@ -90,7 +112,10 @@ export function DashboardView({ userRole, onNavigate, onQuickAction }: Dashboard
           </span>
           <select
             value={year}
-            onChange={(e) => setYear(e.target.value)}
+            onChange={(e) => {
+              setHasInteractedWithFilters(true);
+              setYear(e.target.value);
+            }}
             className="px-3 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-800"
           >
             <option value="All">All Financial Years</option>
@@ -103,7 +128,10 @@ export function DashboardView({ userRole, onNavigate, onQuickAction }: Dashboard
           <input
             type="date"
             value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
+            onChange={(e) => {
+              setHasInteractedWithFilters(true);
+              setStartDate(e.target.value);
+            }}
             aria-label="Start date"
             className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-800"
           />
@@ -111,7 +139,10 @@ export function DashboardView({ userRole, onNavigate, onQuickAction }: Dashboard
           <input
             type="date"
             value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
+            onChange={(e) => {
+              setHasInteractedWithFilters(true);
+              setEndDate(e.target.value);
+            }}
             aria-label="End date"
             className="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-md bg-white text-slate-800"
           />
@@ -119,6 +150,7 @@ export function DashboardView({ userRole, onNavigate, onQuickAction }: Dashboard
             <button
               type="button"
               onClick={() => {
+                setHasInteractedWithFilters(true);
                 setYear('All');
                 setStartDate('');
                 setEndDate('');
